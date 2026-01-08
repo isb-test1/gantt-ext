@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Signup Planner",
+  "description": "Side panel workspace planner with Gantt timeline.",
+  "version": "0.1.0",
+  "action": {
+    "default_title": "Signup Planner"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "options_page": "options.html",
+  "background": {
+    "service_worker": "background/background.js",
+    "type": "module"
+  },
+  "permissions": ["storage", "sidePanel"],
+  "host_permissions": ["https://*/*", "http://*/*"]
+}

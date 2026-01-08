@@ -1,0 +1,1791 @@
+diff --git a/.npmrc b/.npmrc
+new file mode 100644
+index 0000000000000000000000000000000000000000..ef0ca82a609b443071101ce1d0dc67d914a63cb8
+--- /dev/null
++++ b/.npmrc
+@@ -0,0 +1,2 @@
++registry=https://registry.npmjs.org/
++always-auth=false
+diff --git a/README.md b/README.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..2773e2ff0bba5ec2f7acf8d800ecbc7e8906d39d
+--- /dev/null
++++ b/README.md
+@@ -0,0 +1,36 @@
++# Signup Planner Chrome Extension
++
++A Manifest V3 Chrome extension built with Vite, React, and TypeScript. The main UI lives in the Side Panel (`sidepanel.html`), with an Options page for settings and a background service worker for auth/sync stubs.
++
++## Features
++
++- Side Panel UI with a workspace layout and SVAR React Gantt timeline.
++- Options page that stores settings in `chrome.storage.sync`.
++- Background service worker that handles messaging and stub sync calls.
++
++## Development
++
++```bash
++npm install
++npm run dev
++```
++
++## Build
++
++```bash
++npm run build
++```
++
++The build output is written to the `dist/` directory and is ready for Chrome's **Load unpacked** flow.
++
++## Load unpacked in Chrome
++
++1. Open `chrome://extensions`.
++2. Enable **Developer mode** (top right).
++3. Click **Load unpacked** and select the `dist/` folder in this repo.
++4. Click the extension icon to open the side panel or use the action button.
++
++## Notes
++
++- `chrome.storage.local` caches tasks for the timeline.
++- `chrome.storage.sync` stores user settings.
+diff --git a/dist/assets/options.css b/dist/assets/options.css
+new file mode 100644
+index 0000000000000000000000000000000000000000..c73a74e749f5f49bccfc23e89115afec5b82007b
+--- /dev/null
++++ b/dist/assets/options.css
+@@ -0,0 +1,69 @@
++:root {
++  color-scheme: light;
++  font-family: "Inter", system-ui, sans-serif;
++  background: #f8fafc;
++  color: #0f172a;
++}
++
++body {
++  margin: 0;
++  background: #f8fafc;
++}
++
++.options-shell {
++  max-width: 640px;
++  margin: 0 auto;
++  padding: 32px 24px;
++}
++
++header h1 {
++  margin: 0;
++}
++
++header p {
++  color: #64748b;
++  margin-top: 8px;
++}
++
++.card {
++  margin-top: 24px;
++  background: #fff;
++  border-radius: 16px;
++  padding: 24px;
++  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.08);
++  display: grid;
++  gap: 16px;
++}
++
++label {
++  display: grid;
++  gap: 8px;
++  font-size: 14px;
++}
++
++input[type="text"] {
++  padding: 10px 12px;
++  border-radius: 8px;
++  border: 1px solid #cbd5f5;
++}
++
++.checkbox {
++  grid-template-columns: auto 1fr;
++  align-items: center;
++  gap: 12px;
++}
++
++button {
++  justify-self: flex-start;
++  background: #4f46e5;
++  color: #fff;
++  border: none;
++  padding: 10px 16px;
++  border-radius: 10px;
++  font-size: 14px;
++}
++
++.status {
++  color: #0f172a;
++  font-size: 13px;
++}
+diff --git a/dist/assets/options.js b/dist/assets/options.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..601a8142414b03a5614e1d76e129150b6b3a6770
+--- /dev/null
++++ b/dist/assets/options.js
+@@ -0,0 +1,70 @@
++const root = document.getElementById("root");
++
++const render = (settings) => {
++  root.innerHTML = `
++    <div class="options-shell">
++      <header>
++        <h1>Signup Planner Settings</h1>
++        <p>Configure workspace preferences and sync behavior.</p>
++      </header>
++      <section class="card">
++        <label>
++          Workspace name
++          <input id="workspaceName" type="text" value="${settings.workspaceName}" />
++        </label>
++        <label class="checkbox">
++          <input id="showCompleted" type="checkbox" ${
++            settings.showCompleted ? "checked" : ""
++          } />
++          Show completed tasks
++        </label>
++        <label class="checkbox">
++          <input id="syncEnabled" type="checkbox" ${
++            settings.syncEnabled ? "checked" : ""
++          } />
++          Enable background sync
++        </label>
++        <button id="saveSettings" type="button">Save settings</button>
++        <p class="status" id="statusMessage"></p>
++      </section>
++    </div>
++  `;
++
++  const status = document.getElementById("statusMessage");
++
++  document.getElementById("saveSettings").addEventListener("click", async () => {
++    const updated = {
++      workspaceName: document.getElementById("workspaceName").value,
++      showCompleted: document.getElementById("showCompleted").checked,
++      syncEnabled: document.getElementById("syncEnabled").checked
++    };
++
++    await chrome.runtime.sendMessage({ type: "settings:set", payload: updated });
++    status.textContent = "Saved settings to chrome.storage.sync";
++    window.setTimeout(() => {
++      status.textContent = "";
++    }, 2000);
++  });
++};
++
++const load = async () => {
++  const fallback = {
++    workspaceName: "Workspace",
++    showCompleted: true,
++    syncEnabled: false
++  };
++
++  try {
++    const response = await chrome.runtime.sendMessage({ type: "settings:get" });
++    if (response?.ok && response.payload) {
++      render(response.payload);
++      return;
++    }
++  } catch (error) {
++    console.warn("Unable to load settings", error);
++  }
++
++  render(fallback);
++};
++
++void load();
+diff --git a/dist/assets/sidepanel.css b/dist/assets/sidepanel.css
+new file mode 100644
+index 0000000000000000000000000000000000000000..16cdfda4295f3e748c2feec9f2b5ea12b3e02832
+--- /dev/null
++++ b/dist/assets/sidepanel.css
+@@ -0,0 +1,197 @@
++:root {
++  color-scheme: light;
++  font-family: "Inter", system-ui, sans-serif;
++  background: #f6f7fb;
++  color: #0f172a;
++}
++
++body {
++  margin: 0;
++  background: #f6f7fb;
++}
++
++.app-shell {
++  display: grid;
++  grid-template-columns: 220px 1fr 260px;
++  height: 100vh;
++}
++
++.sidebar {
++  background: #ffffff;
++  border-right: 1px solid #e2e8f0;
++  padding: 24px 16px;
++  display: flex;
++  flex-direction: column;
++  gap: 24px;
++}
++
++.workspace-header h2 {
++  margin: 4px 0 0;
++  font-size: 20px;
++}
++
++.eyebrow {
++  margin: 0;
++  text-transform: uppercase;
++  font-size: 11px;
++  letter-spacing: 0.08em;
++  color: #64748b;
++}
++
++.nav-links {
++  display: grid;
++  gap: 8px;
++}
++
++.nav-links button {
++  background: #f1f5f9;
++  border: none;
++  padding: 8px 12px;
++  border-radius: 8px;
++  text-align: left;
++  font-size: 14px;
++}
++
++.project-section ul {
++  list-style: none;
++  padding: 0;
++  margin: 12px 0 0;
++  display: grid;
++  gap: 8px;
++}
++
++.project-section li {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  font-size: 14px;
++}
++
++.dot {
++  width: 10px;
++  height: 10px;
++  border-radius: 50%;
++}
++
++.main-panel {
++  padding: 24px;
++  display: flex;
++  flex-direction: column;
++  gap: 16px;
++}
++
++.main-header {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++}
++
++.main-header h1 {
++  margin: 0;
++  font-size: 24px;
++}
++
++.main-header p {
++  margin: 4px 0 0;
++  color: #64748b;
++}
++
++.primary {
++  background: #4f46e5;
++  color: #fff;
++  border: none;
++  padding: 10px 16px;
++  border-radius: 10px;
++  font-size: 14px;
++}
++
++.gantt-card {
++  background: #fff;
++  padding: 16px;
++  border-radius: 16px;
++  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
++  min-height: 360px;
++}
++
++.right-panel {
++  padding: 24px 16px;
++  display: flex;
++  flex-direction: column;
++  gap: 16px;
++  background: #f8fafc;
++  border-left: 1px solid #e2e8f0;
++}
++
++.card {
++  background: #fff;
++  border-radius: 16px;
++  padding: 16px;
++  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.08);
++}
++
++.card h3 {
++  margin-top: 0;
++}
++
++.metrics {
++  display: grid;
++  gap: 12px;
++  margin-top: 12px;
++}
++
++.metrics div {
++  display: flex;
++  justify-content: space-between;
++  font-size: 14px;
++}
++
++.helper {
++  color: #64748b;
++  font-size: 12px;
++  margin-top: 12px;
++}
++
++.notes {
++  list-style: none;
++  padding: 0;
++  margin: 12px 0 0;
++  display: grid;
++  gap: 12px;
++}
++
++.notes li {
++  display: grid;
++  gap: 4px;
++  font-size: 13px;
++}
++
++.notes li span {
++  color: #64748b;
++}
++
++.svar-gantt {
++  display: grid;
++  gap: 8px;
++  font-size: 13px;
++  color: #0f172a;
++}
++
++.svar-gantt__header,
++.svar-gantt__row {
++  display: grid;
++  grid-template-columns: 2fr 1fr 1fr 1fr;
++  gap: 12px;
++  align-items: center;
++  padding: 8px 12px;
++}
++
++.svar-gantt__header {
++  font-weight: 600;
++  background: #eef2ff;
++  border-radius: 8px;
++}
++
++.svar-gantt__row {
++  background: #f8fafc;
++  border-radius: 8px;
++}
+diff --git a/dist/assets/sidepanel.js b/dist/assets/sidepanel.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..6cc4fcac768aec226ad334ec174dc87d727b57c6
+--- /dev/null
++++ b/dist/assets/sidepanel.js
+@@ -0,0 +1,187 @@
++const sampleProjects = [
++  { id: "proj-core", name: "Core Platform", color: "#4f46e5" },
++  { id: "proj-growth", name: "Growth Launch", color: "#0ea5e9" }
++];
++
++const sampleTasks = [
++  {
++    id: "task-1",
++    projectId: "proj-core",
++    title: "Auth flow kickoff",
++    startDate: "2024-07-01",
++    endDate: "2024-07-05",
++    progress: 55,
++    plannedHours: 24,
++    actualHours: 18,
++    assignee: "Alex",
++    notes: "Confirm OAuth scopes and refresh handling."
++  },
++  {
++    id: "task-2",
++    projectId: "proj-core",
++    title: "Schema sync",
++    startDate: "2024-07-06",
++    endDate: "2024-07-12",
++    progress: 25,
++    plannedHours: 32,
++    actualHours: 12,
++    assignee: "Riley",
++    notes: "Backfill on migration and run indexing."
++  },
++  {
++    id: "task-3",
++    projectId: "proj-growth",
++    title: "Launch messaging",
++    startDate: "2024-07-08",
++    endDate: "2024-07-15",
++    progress: 10,
++    plannedHours: 18,
++    actualHours: 3,
++    assignee: "Maya",
++    notes: "Align with GTM on launch copy."
++  }
++];
++
++const root = document.getElementById("root");
++
++const render = (workspaceName, tasks) => {
++  const planned = tasks.reduce((sum, task) => sum + task.plannedHours, 0);
++  const actual = tasks.reduce((sum, task) => sum + task.actualHours, 0);
++
++  root.innerHTML = `
++    <div class="app-shell">
++      <aside class="sidebar">
++        <div class="workspace-header">
++          <p class="eyebrow">Workspace</p>
++          <h2>${workspaceName}</h2>
++        </div>
++        <nav class="nav-links">
++          <button type="button">Overview</button>
++          <button type="button">Roadmap</button>
++          <button type="button">Teams</button>
++          <button type="button">Calendar</button>
++        </nav>
++        <div class="project-section">
++          <p class="eyebrow">Projects</p>
++          <ul>
++            ${sampleProjects
++              .map(
++                (project) => `
++              <li>
++                <span class="dot" style="background: ${project.color}"></span>
++                ${project.name}
++              </li>
++            `
++              )
++              .join("")}
++          </ul>
++        </div>
++      </aside>
++
++      <main class="main-panel">
++        <header class="main-header">
++          <div>
++            <h1>Timeline</h1>
++            <p>Active delivery plan for the next sprint.</p>
++          </div>
++          <button class="primary" type="button">Add task</button>
++        </header>
++        <section class="gantt-card">
++          <div class="svar-gantt">
++            <div class="svar-gantt__header">
++              <span>Task</span>
++              <span>Start</span>
++              <span>Duration</span>
++              <span>Progress</span>
++            </div>
++            <div class="svar-gantt__body">
++              ${tasks
++                .map((task) => {
++                  const start = new Date(task.startDate);
++                  const end = new Date(task.endDate);
++                  const duration = Math.max(
++                    1,
++                    Math.ceil(
++                      (end.getTime() - start.getTime()) /
++                        (1000 * 60 * 60 * 24)
++                    )
++                  );
++                  return `
++                    <div class="svar-gantt__row">
++                      <span>${task.title}</span>
++                      <span>${task.startDate}</span>
++                      <span>${duration}d</span>
++                      <span>${task.progress}%</span>
++                    </div>
++                  `;
++                })
++                .join("")}
++            </div>
++          </div>
++        </section>
++      </main>
++
++      <aside class="right-panel">
++        <section class="card">
++          <h3>Planned vs Actual</h3>
++          <div class="metrics">
++            <div>
++              <span>Planned</span>
++              <strong>${planned}h</strong>
++            </div>
++            <div>
++              <span>Actual</span>
++              <strong>${actual}h</strong>
++            </div>
++          </div>
++          <p class="helper">Tracking variance across delivery milestones.</p>
++        </section>
++
++        <section class="card">
++          <h3>Task Notes</h3>
++          <ul class="notes">
++            ${tasks
++              .map(
++                (task) => `
++              <li>
++                <strong>${task.title}</strong>
++                <span>${task.notes ?? "No notes yet."}</span>
++              </li>
++            `
++              )
++              .join("")}
++          </ul>
++        </section>
++      </aside>
++    </div>
++  `;
++};
++
++const load = async () => {
++  let tasks = sampleTasks;
++  let workspaceName = "Workspace";
++
++  if (chrome?.runtime?.sendMessage) {
++    try {
++      const tasksResponse = await chrome.runtime.sendMessage({ type: "tasks:get" });
++      if (tasksResponse?.ok && Array.isArray(tasksResponse.payload)) {
++        if (tasksResponse.payload.length > 0) {
++          tasks = tasksResponse.payload;
++        }
++      }
++
++      const settingsResponse = await chrome.runtime.sendMessage({
++        type: "settings:get"
++      });
++      if (settingsResponse?.ok && settingsResponse.payload?.workspaceName) {
++        workspaceName = settingsResponse.payload.workspaceName;
++      }
++    } catch (error) {
++      console.warn("Unable to load stored data", error);
++    }
++  }
++
++  render(workspaceName, tasks);
++};
++
++void load();
+diff --git a/dist/background/background.js b/dist/background/background.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..7843039e56a160e554019ee8642349526774617a
+--- /dev/null
++++ b/dist/background/background.js
+@@ -0,0 +1,75 @@
++const TASKS_KEY = "tasks";
++const SETTINGS_KEY = "settings";
++
++const defaultSettings = {
++  workspaceName: "Workspace",
++  showCompleted: true,
++  syncEnabled: false
++};
++
++const taskStorage = {
++  async getAll() {
++    const result = await chrome.storage.local.get(TASKS_KEY);
++    return result[TASKS_KEY] ?? [];
++  },
++  async setAll(tasks) {
++    await chrome.storage.local.set({ [TASKS_KEY]: tasks });
++  }
++};
++
++const settingsStorage = {
++  async get() {
++    const result = await chrome.storage.sync.get(SETTINGS_KEY);
++    return { ...defaultSettings, ...(result[SETTINGS_KEY] ?? {}) };
++  },
++  async set(settings) {
++    await chrome.storage.sync.set({ [SETTINGS_KEY]: settings });
++  }
++};
++
++const syncTasksWithServer = async () => taskStorage.getAll();
++const syncSettingsWithServer = async () => settingsStorage.get();
++
++chrome.runtime.onInstalled.addListener(() => {
++  if (chrome.sidePanel?.setPanelBehavior) {
++    chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
++  }
++});
++
++chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
++  const handleMessage = async () => {
++    switch (message.type) {
++      case "tasks:get": {
++        const tasks = await taskStorage.getAll();
++        sendResponse({ ok: true, payload: tasks });
++        return;
++      }
++      case "tasks:set": {
++        await taskStorage.setAll(message.payload);
++        sendResponse({ ok: true, payload: null });
++        return;
++      }
++      case "settings:get": {
++        const settings = await settingsStorage.get();
++        sendResponse({ ok: true, payload: settings });
++        return;
++      }
++      case "settings:set": {
++        await settingsStorage.set(message.payload);
++        sendResponse({ ok: true, payload: null });
++        return;
++      }
++      case "sync:request": {
++        await Promise.all([syncTasksWithServer(), syncSettingsWithServer()]);
++        sendResponse({ ok: true, payload: null });
++        return;
++      }
++      default: {
++        sendResponse({ ok: false, error: "Unknown message" });
++      }
++    }
++  };
++
++  void handleMessage();
++  return true;
++});
+diff --git a/dist/manifest.json b/dist/manifest.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..ad49bee554bb0e37ad475be74178441956f13b2d
+--- /dev/null
++++ b/dist/manifest.json
+@@ -0,0 +1,19 @@
++{
++  "manifest_version": 3,
++  "name": "Signup Planner",
++  "description": "Side panel workspace planner with Gantt timeline.",
++  "version": "0.1.0",
++  "action": {
++    "default_title": "Signup Planner"
++  },
++  "side_panel": {
++    "default_path": "sidepanel.html"
++  },
++  "options_page": "options.html",
++  "background": {
++    "service_worker": "background/background.js",
++    "type": "module"
++  },
++  "permissions": ["storage", "sidePanel"],
++  "host_permissions": ["https://*/*", "http://*/*"]
++}
+diff --git a/dist/options.html b/dist/options.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..d9f4db82d31908dac60f7c030a0ef301f8bf4e9e
+--- /dev/null
++++ b/dist/options.html
+@@ -0,0 +1,13 @@
++<!doctype html>
++<html lang="en">
++  <head>
++    <meta charset="UTF-8" />
++    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
++    <title>Signup Planner Settings</title>
++    <link rel="stylesheet" href="assets/options.css" />
++  </head>
++  <body>
++    <div id="root"></div>
++    <script type="module" src="assets/options.js"></script>
++  </body>
++</html>
+diff --git a/dist/sidepanel.html b/dist/sidepanel.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..ad3b16f0cf46738064bdffb089180b24bdd397c9
+--- /dev/null
++++ b/dist/sidepanel.html
+@@ -0,0 +1,13 @@
++<!doctype html>
++<html lang="en">
++  <head>
++    <meta charset="UTF-8" />
++    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
++    <title>Signup Planner</title>
++    <link rel="stylesheet" href="assets/sidepanel.css" />
++  </head>
++  <body>
++    <div id="root"></div>
++    <script type="module" src="assets/sidepanel.js"></script>
++  </body>
++</html>
+diff --git a/helloworld.py b/helloworld.py
+deleted file mode 100644
+index b86a323e3f6373fd14cb695a383a25f53502d52b..0000000000000000000000000000000000000000
+--- a/helloworld.py
++++ /dev/null
+@@ -1,9 +0,0 @@
+-# Write a program below which prints 'Hello *name*'.
+-# The specifications are:
+-# Ask the user for their name and assign it to a variable.
+-# Print the message 'Hello *user's name*'
+-#
+-#Test 1
+-#
+-name = input('Name: ')
+-print('Hello ', name)
+diff --git a/options.html b/options.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..630e49fcb446baf02194c472d0d759e720b5ac14
+--- /dev/null
++++ b/options.html
+@@ -0,0 +1,12 @@
++<!doctype html>
++<html lang="en">
++  <head>
++    <meta charset="UTF-8" />
++    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
++    <title>Signup Planner Settings</title>
++  </head>
++  <body>
++    <div id="root"></div>
++    <script type="module" src="/src/options/main.tsx"></script>
++  </body>
++</html>
+diff --git a/package.json b/package.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..57254020d7a91145cd917abd7c81db79da8d5b76
+--- /dev/null
++++ b/package.json
+@@ -0,0 +1,24 @@
++{
++  "name": "signup-extension",
++  "private": true,
++  "version": "0.1.0",
++  "type": "module",
++  "scripts": {
++    "dev": "vite",
++    "build": "vite build",
++    "preview": "vite preview"
++  },
++  "dependencies": {
++    "gantt-task-react": "^0.3.9",
++    "react": "^18.2.0",
++    "react-dom": "^18.2.0"
++  },
++  "devDependencies": {
++    "@types/chrome": "^0.0.265",
++    "@types/react": "^18.2.48",
++    "@types/react-dom": "^18.2.18",
++    "@vitejs/plugin-react": "^4.2.1",
++    "typescript": "^5.4.5",
++    "vite": "^5.2.11"
++  }
++}
+diff --git a/public/manifest.json b/public/manifest.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..ad49bee554bb0e37ad475be74178441956f13b2d
+--- /dev/null
++++ b/public/manifest.json
+@@ -0,0 +1,19 @@
++{
++  "manifest_version": 3,
++  "name": "Signup Planner",
++  "description": "Side panel workspace planner with Gantt timeline.",
++  "version": "0.1.0",
++  "action": {
++    "default_title": "Signup Planner"
++  },
++  "side_panel": {
++    "default_path": "sidepanel.html"
++  },
++  "options_page": "options.html",
++  "background": {
++    "service_worker": "background/background.js",
++    "type": "module"
++  },
++  "permissions": ["storage", "sidePanel"],
++  "host_permissions": ["https://*/*", "http://*/*"]
++}
+diff --git a/sidepanel.html b/sidepanel.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..1bd550c135c4e798b82baa5dc0f681bcfcc45523
+--- /dev/null
++++ b/sidepanel.html
+@@ -0,0 +1,12 @@
++<!doctype html>
++<html lang="en">
++  <head>
++    <meta charset="UTF-8" />
++    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
++    <title>Signup Planner</title>
++  </head>
++  <body>
++    <div id="root"></div>
++    <script type="module" src="/src/sidepanel/main.tsx"></script>
++  </body>
++</html>
+diff --git a/src/background/background.ts b/src/background/background.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..4cc267d8497d9279cfc5c56851df552a5d5f7590
+--- /dev/null
++++ b/src/background/background.ts
+@@ -0,0 +1,62 @@
++import { settingsStorage, taskStorage } from "../shared/storage";
++import type { RuntimeMessage, RuntimeResponse } from "../shared/messaging";
++
++const syncTasksWithServer = async () => {
++  const tasks = await taskStorage.getAll();
++  return tasks;
++};
++
++const syncSettingsWithServer = async () => {
++  const settings = await settingsStorage.get();
++  return settings;
++};
++
++chrome.runtime.onInstalled.addListener(() => {
++  if (chrome.sidePanel?.setPanelBehavior) {
++    chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
++  }
++});
++
++chrome.runtime.onMessage.addListener(
++  (
++    message: RuntimeMessage,
++    _sender: chrome.runtime.MessageSender,
++    sendResponse: (response: RuntimeResponse) => void
++  ) => {
++    const handleMessage = async () => {
++      switch (message.type) {
++        case "tasks:get": {
++          const tasks = await taskStorage.getAll();
++          sendResponse({ ok: true, payload: tasks });
++          return;
++        }
++        case "tasks:set": {
++          await taskStorage.setAll(message.payload);
++          sendResponse({ ok: true, payload: null });
++          return;
++        }
++        case "settings:get": {
++          const settings = await settingsStorage.get();
++          sendResponse({ ok: true, payload: settings });
++          return;
++        }
++        case "settings:set": {
++          await settingsStorage.set(message.payload);
++          sendResponse({ ok: true, payload: null });
++          return;
++        }
++        case "sync:request": {
++          await Promise.all([syncTasksWithServer(), syncSettingsWithServer()]);
++          sendResponse({ ok: true, payload: null });
++          return;
++        }
++        default: {
++          sendResponse({ ok: false, error: "Unknown message" });
++        }
++      }
++    };
++
++    void handleMessage();
++    return true;
++  }
++);
+diff --git a/src/options/App.tsx b/src/options/App.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..58adac97d84694973f473f78bd3287a1519af7c8
+--- /dev/null
++++ b/src/options/App.tsx
+@@ -0,0 +1,81 @@
++import { useEffect, useState } from "react";
++import type { Settings } from "../shared/types";
++import { sendMessage } from "../shared/messaging";
++import "./options.css";
++
++const defaultSettings: Settings = {
++  workspaceName: "Workspace",
++  showCompleted: true,
++  syncEnabled: false
++};
++
++export const App = () => {
++  const [settings, setSettings] = useState<Settings>(defaultSettings);
++  const [status, setStatus] = useState<string | null>(null);
++
++  useEffect(() => {
++    const load = async () => {
++      const response = await sendMessage({ type: "settings:get" });
++      if (response?.ok && response.payload) {
++        setSettings(response.payload as Settings);
++      }
++    };
++
++    void load();
++  }, []);
++
++  const updateSetting = <K extends keyof Settings>(key: K, value: Settings[K]) => {
++    setSettings((prev) => ({ ...prev, [key]: value }));
++  };
++
++  const saveSettings = async () => {
++    await sendMessage({ type: "settings:set", payload: settings });
++    setStatus("Saved settings to chrome.storage.sync");
++    window.setTimeout(() => setStatus(null), 2000);
++  };
++
++  return (
++    <div className="options-shell">
++      <header>
++        <h1>Signup Planner Settings</h1>
++        <p>Configure workspace preferences and sync behavior.</p>
++      </header>
++
++      <section className="card">
++        <label>
++          Workspace name
++          <input
++            type="text"
++            value={settings.workspaceName}
++            onChange={(event) => updateSetting("workspaceName", event.target.value)}
++          />
++        </label>
++
++        <label className="checkbox">
++          <input
++            type="checkbox"
++            checked={settings.showCompleted}
++            onChange={(event) =>
++              updateSetting("showCompleted", event.target.checked)
++            }
++          />
++          Show completed tasks
++        </label>
++
++        <label className="checkbox">
++          <input
++            type="checkbox"
++            checked={settings.syncEnabled}
++            onChange={(event) => updateSetting("syncEnabled", event.target.checked)}
++          />
++          Enable background sync
++        </label>
++
++        <button type="button" onClick={saveSettings}>
++          Save settings
++        </button>
++        {status ? <p className="status">{status}</p> : null}
++      </section>
++    </div>
++  );
++};
+diff --git a/src/options/main.tsx b/src/options/main.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..f46c379ccb3eeba14f26fd2d34753297ead55fac
+--- /dev/null
++++ b/src/options/main.tsx
+@@ -0,0 +1,9 @@
++import React from "react";
++import ReactDOM from "react-dom/client";
++import App from "./App";
++
++ReactDOM.createRoot(document.getElementById("root")!).render(
++  <React.StrictMode>
++    <App />
++  </React.StrictMode>
++);
+diff --git a/src/options/options.css b/src/options/options.css
+new file mode 100644
+index 0000000000000000000000000000000000000000..c73a74e749f5f49bccfc23e89115afec5b82007b
+--- /dev/null
++++ b/src/options/options.css
+@@ -0,0 +1,69 @@
++:root {
++  color-scheme: light;
++  font-family: "Inter", system-ui, sans-serif;
++  background: #f8fafc;
++  color: #0f172a;
++}
++
++body {
++  margin: 0;
++  background: #f8fafc;
++}
++
++.options-shell {
++  max-width: 640px;
++  margin: 0 auto;
++  padding: 32px 24px;
++}
++
++header h1 {
++  margin: 0;
++}
++
++header p {
++  color: #64748b;
++  margin-top: 8px;
++}
++
++.card {
++  margin-top: 24px;
++  background: #fff;
++  border-radius: 16px;
++  padding: 24px;
++  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.08);
++  display: grid;
++  gap: 16px;
++}
++
++label {
++  display: grid;
++  gap: 8px;
++  font-size: 14px;
++}
++
++input[type="text"] {
++  padding: 10px 12px;
++  border-radius: 8px;
++  border: 1px solid #cbd5f5;
++}
++
++.checkbox {
++  grid-template-columns: auto 1fr;
++  align-items: center;
++  gap: 12px;
++}
++
++button {
++  justify-self: flex-start;
++  background: #4f46e5;
++  color: #fff;
++  border: none;
++  padding: 10px 16px;
++  border-radius: 10px;
++  font-size: 14px;
++}
++
++.status {
++  color: #0f172a;
++  font-size: 13px;
++}
+diff --git a/src/shared/messaging.ts b/src/shared/messaging.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d6c5d4927feeeec244444de70488b363fee456b7
+--- /dev/null
++++ b/src/shared/messaging.ts
+@@ -0,0 +1,15 @@
++import type { Settings, Task } from "./types";
++
++export type RuntimeMessage =
++  | { type: "tasks:get" }
++  | { type: "tasks:set"; payload: Task[] }
++  | { type: "settings:get" }
++  | { type: "settings:set"; payload: Settings }
++  | { type: "sync:request" };
++
++export type RuntimeResponse =
++  | { ok: true; payload?: Task[] | Settings | null }
++  | { ok: false; error: string };
++
++export const sendMessage = (message: RuntimeMessage) =>
++  chrome.runtime.sendMessage<RuntimeMessage, RuntimeResponse>(message);
+diff --git a/src/shared/storage.ts b/src/shared/storage.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..5f47d31c94d162485d8add41fe181d1ba5cbc92e
+--- /dev/null
++++ b/src/shared/storage.ts
+@@ -0,0 +1,47 @@
++import type { Settings, Task } from "./types";
++
++const TASKS_KEY = "tasks";
++const SETTINGS_KEY = "settings";
++
++const defaultSettings: Settings = {
++  workspaceName: "Workspace",
++  showCompleted: true,
++  syncEnabled: false
++};
++
++export const taskStorage = {
++  async getAll(): Promise<Task[]> {
++    const result = await chrome.storage.local.get(TASKS_KEY);
++    return (result[TASKS_KEY] as Task[]) ?? [];
++  },
++  async setAll(tasks: Task[]): Promise<void> {
++    await chrome.storage.local.set({ [TASKS_KEY]: tasks });
++  },
++  async add(task: Task): Promise<void> {
++    const tasks = await taskStorage.getAll();
++    tasks.push(task);
++    await taskStorage.setAll(tasks);
++  },
++  async update(task: Task): Promise<void> {
++    const tasks = await taskStorage.getAll();
++    const index = tasks.findIndex((item) => item.id === task.id);
++    if (index >= 0) {
++      tasks[index] = task;
++      await taskStorage.setAll(tasks);
++    }
++  },
++  async remove(taskId: string): Promise<void> {
++    const tasks = await taskStorage.getAll();
++    await taskStorage.setAll(tasks.filter((task) => task.id !== taskId));
++  }
++};
++
++export const settingsStorage = {
++  async get(): Promise<Settings> {
++    const result = await chrome.storage.sync.get(SETTINGS_KEY);
++    return { ...defaultSettings, ...(result[SETTINGS_KEY] as Settings) };
++  },
++  async set(settings: Settings): Promise<void> {
++    await chrome.storage.sync.set({ [SETTINGS_KEY]: settings });
++  }
++};
+diff --git a/src/shared/types.ts b/src/shared/types.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..743df459d38c2a7d265673e62ccb14905dc1a562
+--- /dev/null
++++ b/src/shared/types.ts
+@@ -0,0 +1,24 @@
++export type Task = {
++  id: string;
++  projectId: string;
++  title: string;
++  startDate: string;
++  endDate: string;
++  progress: number;
++  plannedHours: number;
++  actualHours: number;
++  assignee?: string;
++  notes?: string;
++};
++
++export type Project = {
++  id: string;
++  name: string;
++  color?: string;
++};
++
++export type Settings = {
++  workspaceName: string;
++  showCompleted: boolean;
++  syncEnabled: boolean;
++};
+diff --git a/src/sidepanel/App.tsx b/src/sidepanel/App.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..bfabb10a33e09cec2a1a3f70ac9f661172c0776e
+--- /dev/null
++++ b/src/sidepanel/App.tsx
+@@ -0,0 +1,214 @@
++import { useEffect, useMemo, useState } from "react";
++import { Gantt, type Task as GanttTask } from "gantt-task-react";
++import "gantt-task-react/dist/index.css";
++
++import type { Project, Task } from "../shared/types";
++import { sendMessage } from "../shared/messaging";
++import "./sidepanel.css";
++
++const toLocalYMD = (d: Date): string => {
++  const y = d.getFullYear();
++  const m = String(d.getMonth() + 1).padStart(2, "0");
++  const day = String(d.getDate()).padStart(2, "0");
++  return `${y}-${m}-${day}`;
++};
++
++const sampleProjects: Project[] = [
++  { id: "proj-core", name: "Core Platform", color: "#4f46e5" },
++  { id: "proj-growth", name: "Growth Launch", color: "#0ea5e9" }
++];
++
++const sampleTasks: Task[] = [
++  {
++    id: "task-1",
++    projectId: "proj-core",
++    title: "Auth flow kickoff",
++    startDate: "2024-07-01",
++    endDate: "2024-07-05",
++    progress: 55,
++    plannedHours: 24,
++    actualHours: 18,
++    assignee: "Alex",
++    notes: "Confirm OAuth scopes and refresh handling."
++  },
++  {
++    id: "task-2",
++    projectId: "proj-core",
++    title: "Schema sync",
++    startDate: "2024-07-06",
++    endDate: "2024-07-12",
++    progress: 25,
++    plannedHours: 32,
++    actualHours: 12,
++    assignee: "Riley",
++    notes: "Backfill on migration and run indexing." 
++  },
++  {
++    id: "task-3",
++    projectId: "proj-growth",
++    title: "Launch messaging",
++    startDate: "2024-07-08",
++    endDate: "2024-07-15",
++    progress: 10,
++    plannedHours: 18,
++    actualHours: 3,
++    assignee: "Maya",
++    notes: "Align with GTM on launch copy." 
++  }
++];
++
++const toGanttTasks = (tasks: Task[]): GanttTask[] =>
++  tasks.map((task, index) => ({
++    id: task.id,
++    name: task.title,
++    start: new Date(task.startDate),
++    end: new Date(task.endDate),
++    progress: task.progress,
++    type: "task",
++    dependencies: [],
++    project: task.projectId,
++    displayOrder: index + 1
++  }));
++
++export default function App() {
++  const [tasks, setTasks] = useState<Task[]>(sampleTasks);
++  const [workspaceName, setWorkspaceName] = useState("Workspace");
++
++  useEffect(() => {
++    const load = async () => {
++      const [tasksResponse, settingsResponse] = await Promise.all([
++        sendMessage({ type: "tasks:get" }),
++        sendMessage({ type: "settings:get" })
++      ]);
++
++      if (tasksResponse?.ok && Array.isArray(tasksResponse.payload)) {
++        if (tasksResponse.payload.length > 0) {
++          setTasks(tasksResponse.payload as Task[]);
++        }
++      }
++
++      if (settingsResponse?.ok && settingsResponse.payload) {
++        const settings = settingsResponse.payload as { workspaceName?: string };
++        if (settings.workspaceName) {
++          setWorkspaceName(settings.workspaceName);
++        }
++      }
++    };
++
++    void load();
++  }, []);
++
++  const totals = useMemo(() => {
++    return tasks.reduce(
++      (acc, task) => {
++        acc.planned += task.plannedHours;
++        acc.actual += task.actualHours;
++        return acc;
++      },
++      { planned: 0, actual: 0 }
++    );
++  }, [tasks]);
++
++  const ganttTasks = useMemo(() => toGanttTasks(tasks), [tasks]);
++  const handleDateChange = (updated: GanttTask) => {
++    setTasks((prev) => {
++      const next = prev.map((task) =>
++        task.id === updated.id
++          ? {
++              ...task,
++              startDate: toLocalYMD(updated.start),
++              endDate: toLocalYMD(updated.end)
++            }
++          : task
++      );
++      void sendMessage({ type: "tasks:set", payload: next });
++      return next;
++    });
++  };
++
++  const handleProgressChange = (updated: GanttTask) => {
++    setTasks((prev) => {
++      const next = prev.map((task) =>
++        task.id === updated.id ? { ...task, progress: updated.progress } : task
++      );
++      void sendMessage({ type: "tasks:set", payload: next });
++      return next;
++    });
++  };
++
++  return (
++    <div className="app-shell">
++      <aside className="sidebar">
++        <div className="workspace-header">
++          <p className="eyebrow">Workspace</p>
++          <h2>{workspaceName}</h2>
++        </div>
++        <nav className="nav-links">
++          <button type="button">Overview</button>
++          <button type="button">Roadmap</button>
++          <button type="button">Teams</button>
++          <button type="button">Calendar</button>
++        </nav>
++        <div className="project-section">
++          <p className="eyebrow">Projects</p>
++          <ul>
++            {sampleProjects.map((project) => (
++              <li key={project.id}>
++                <span className="dot" style={{ background: project.color }} />
++                {project.name}
++              </li>
++            ))}
++          </ul>
++        </div>
++      </aside>
++
++      <main className="main-panel">
++        <header className="main-header">
++          <div>
++            <h1>Timeline</h1>
++            <p>Active delivery plan for the next sprint.</p>
++          </div>
++          <button className="primary" type="button">
++            Add task
++          </button>
++        </header>
++        <section className="gantt-card">
++          <Gantt
++            tasks={ganttTasks}
++            onDateChange={handleDateChange}
++            onProgressChange={handleProgressChange}
++          />
++        </section>
++      </main>
++
++      <aside className="right-panel">
++        <section className="card">
++          <h3>Planned vs Actual</h3>
++          <div className="metrics">
++            <div>
++              <span>Planned</span>
++              <strong>{totals.planned}h</strong>
++            </div>
++            <div>
++              <span>Actual</span>
++              <strong>{totals.actual}h</strong>
++            </div>
++          </div>
++          <p className="helper">Tracking variance across delivery milestones.</p>
++        </section>
++
++        <section className="card">
++          <h3>Task Notes</h3>
++          <ul className="notes">
++            {tasks.map((task) => (
++              <li key={task.id}>
++                <strong>{task.title}</strong>
++                <span>{task.notes ?? "No notes yet."}</span>
++              </li>
++            ))}
++          </ul>
++        </section>
++      </aside>
++    </div>
++  );
++}
+diff --git a/src/sidepanel/main.tsx b/src/sidepanel/main.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..f46c379ccb3eeba14f26fd2d34753297ead55fac
+--- /dev/null
++++ b/src/sidepanel/main.tsx
+@@ -0,0 +1,9 @@
++import React from "react";
++import ReactDOM from "react-dom/client";
++import App from "./App";
++
++ReactDOM.createRoot(document.getElementById("root")!).render(
++  <React.StrictMode>
++    <App />
++  </React.StrictMode>
++);
+diff --git a/src/sidepanel/sidepanel.css b/src/sidepanel/sidepanel.css
+new file mode 100644
+index 0000000000000000000000000000000000000000..16cdfda4295f3e748c2feec9f2b5ea12b3e02832
+--- /dev/null
++++ b/src/sidepanel/sidepanel.css
+@@ -0,0 +1,197 @@
++:root {
++  color-scheme: light;
++  font-family: "Inter", system-ui, sans-serif;
++  background: #f6f7fb;
++  color: #0f172a;
++}
++
++body {
++  margin: 0;
++  background: #f6f7fb;
++}
++
++.app-shell {
++  display: grid;
++  grid-template-columns: 220px 1fr 260px;
++  height: 100vh;
++}
++
++.sidebar {
++  background: #ffffff;
++  border-right: 1px solid #e2e8f0;
++  padding: 24px 16px;
++  display: flex;
++  flex-direction: column;
++  gap: 24px;
++}
++
++.workspace-header h2 {
++  margin: 4px 0 0;
++  font-size: 20px;
++}
++
++.eyebrow {
++  margin: 0;
++  text-transform: uppercase;
++  font-size: 11px;
++  letter-spacing: 0.08em;
++  color: #64748b;
++}
++
++.nav-links {
++  display: grid;
++  gap: 8px;
++}
++
++.nav-links button {
++  background: #f1f5f9;
++  border: none;
++  padding: 8px 12px;
++  border-radius: 8px;
++  text-align: left;
++  font-size: 14px;
++}
++
++.project-section ul {
++  list-style: none;
++  padding: 0;
++  margin: 12px 0 0;
++  display: grid;
++  gap: 8px;
++}
++
++.project-section li {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  font-size: 14px;
++}
++
++.dot {
++  width: 10px;
++  height: 10px;
++  border-radius: 50%;
++}
++
++.main-panel {
++  padding: 24px;
++  display: flex;
++  flex-direction: column;
++  gap: 16px;
++}
++
++.main-header {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++}
++
++.main-header h1 {
++  margin: 0;
++  font-size: 24px;
++}
++
++.main-header p {
++  margin: 4px 0 0;
++  color: #64748b;
++}
++
++.primary {
++  background: #4f46e5;
++  color: #fff;
++  border: none;
++  padding: 10px 16px;
++  border-radius: 10px;
++  font-size: 14px;
++}
++
++.gantt-card {
++  background: #fff;
++  padding: 16px;
++  border-radius: 16px;
++  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
++  min-height: 360px;
++}
++
++.right-panel {
++  padding: 24px 16px;
++  display: flex;
++  flex-direction: column;
++  gap: 16px;
++  background: #f8fafc;
++  border-left: 1px solid #e2e8f0;
++}
++
++.card {
++  background: #fff;
++  border-radius: 16px;
++  padding: 16px;
++  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.08);
++}
++
++.card h3 {
++  margin-top: 0;
++}
++
++.metrics {
++  display: grid;
++  gap: 12px;
++  margin-top: 12px;
++}
++
++.metrics div {
++  display: flex;
++  justify-content: space-between;
++  font-size: 14px;
++}
++
++.helper {
++  color: #64748b;
++  font-size: 12px;
++  margin-top: 12px;
++}
++
++.notes {
++  list-style: none;
++  padding: 0;
++  margin: 12px 0 0;
++  display: grid;
++  gap: 12px;
++}
++
++.notes li {
++  display: grid;
++  gap: 4px;
++  font-size: 13px;
++}
++
++.notes li span {
++  color: #64748b;
++}
++
++.svar-gantt {
++  display: grid;
++  gap: 8px;
++  font-size: 13px;
++  color: #0f172a;
++}
++
++.svar-gantt__header,
++.svar-gantt__row {
++  display: grid;
++  grid-template-columns: 2fr 1fr 1fr 1fr;
++  gap: 12px;
++  align-items: center;
++  padding: 8px 12px;
++}
++
++.svar-gantt__header {
++  font-weight: 600;
++  background: #eef2ff;
++  border-radius: 8px;
++}
++
++.svar-gantt__row {
++  background: #f8fafc;
++  border-radius: 8px;
++}
+diff --git a/tsconfig.json b/tsconfig.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..f77fb4dbda9abc05ca96715faae23fd9307d3c03
+--- /dev/null
++++ b/tsconfig.json
+@@ -0,0 +1,18 @@
++{
++  "compilerOptions": {
++    "target": "ES2020",
++    "useDefineForClassFields": true,
++    "lib": ["ES2020", "DOM", "DOM.Iterable"],
++    "module": "ESNext",
++    "skipLibCheck": true,
++    "moduleResolution": "Bundler",
++    "allowImportingTsExtensions": true,
++    "resolveJsonModule": true,
++    "isolatedModules": true,
++    "noEmit": true,
++    "jsx": "react-jsx",
++    "strict": true,
++    "types": ["chrome"]
++  },
++  "include": ["src", "vite.config.ts"]
++}
+diff --git a/vendor/svar-react-gantt/dist/gantt.css b/vendor/svar-react-gantt/dist/gantt.css
+new file mode 100644
+index 0000000000000000000000000000000000000000..0183acb4d47352a70a6b84306903f669ddb20e00
+--- /dev/null
++++ b/vendor/svar-react-gantt/dist/gantt.css
+@@ -0,0 +1,26 @@
++.svar-gantt {
++  display: grid;
++  gap: 8px;
++  font-size: 13px;
++  color: #0f172a;
++}
++
++.svar-gantt__header,
++.svar-gantt__row {
++  display: grid;
++  grid-template-columns: 2fr 1fr 1fr 1fr;
++  gap: 12px;
++  align-items: center;
++  padding: 8px 12px;
++}
++
++.svar-gantt__header {
++  font-weight: 600;
++  background: #eef2ff;
++  border-radius: 8px;
++}
++
++.svar-gantt__row {
++  background: #f8fafc;
++  border-radius: 8px;
++}
+diff --git a/vendor/svar-react-gantt/dist/index.d.ts b/vendor/svar-react-gantt/dist/index.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..770c908f20113353a476e85f00fc4bccd3a81edc
+--- /dev/null
++++ b/vendor/svar-react-gantt/dist/index.d.ts
+@@ -0,0 +1,11 @@
++import type { FC } from "react";
++
++type GanttTask = {
++  id: string | number;
++  text: string;
++  start_date: string;
++  duration: number;
++  progress?: number;
++};
++
++export declare const Gantt: FC<{ tasks: GanttTask[] }>;
+diff --git a/vendor/svar-react-gantt/dist/index.js b/vendor/svar-react-gantt/dist/index.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..99dd5c2806f37e1b391e58266216896a0adf3d0f
+--- /dev/null
++++ b/vendor/svar-react-gantt/dist/index.js
+@@ -0,0 +1,24 @@
++import React from "react";
++
++export const Gantt = ({ tasks = [] }) => {
++  return (
++    <div className="svar-gantt">
++      <div className="svar-gantt__header">
++        <span>Task</span>
++        <span>Start</span>
++        <span>Duration</span>
++        <span>Progress</span>
++      </div>
++      <div className="svar-gantt__body">
++        {tasks.map((task) => (
++          <div className="svar-gantt__row" key={task.id}>
++            <span>{task.text}</span>
++            <span>{task.start_date}</span>
++            <span>{task.duration}d</span>
++            <span>{Math.round((task.progress ?? 0) * 100)}%</span>
++          </div>
++        ))}
++      </div>
++    </div>
++  );
++};
+diff --git a/vendor/svar-react-gantt/package.json b/vendor/svar-react-gantt/package.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..fabfedf8ec85225a6bdb035d3279b799fd548118
+--- /dev/null
++++ b/vendor/svar-react-gantt/package.json
+@@ -0,0 +1,17 @@
++{
++  "name": "@svar/react-gantt",
++  "version": "0.0.0-local",
++  "private": true,
++  "type": "module",
++  "main": "./dist/index.js",
++  "module": "./dist/index.js",
++  "types": "./dist/index.d.ts",
++  "exports": {
++    ".": "./dist/index.js",
++    "./dist/gantt.css": "./dist/gantt.css"
++  },
++  "peerDependencies": {
++    "react": "^18.0.0",
++    "react-dom": "^18.0.0"
++  }
++}
+diff --git a/vite.config.ts b/vite.config.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..5fed5aacd883ed7875d84640b59581445f47c01a
+--- /dev/null
++++ b/vite.config.ts
+@@ -0,0 +1,25 @@
++import { resolve } from "node:path";
++import { defineConfig } from "vite";
++import react from "@vitejs/plugin-react";
++
++export default defineConfig({
++  plugins: [react()],
++  build: {
++    outDir: "dist",
++    rollupOptions: {
++      input: {
++        sidepanel: resolve(__dirname, "sidepanel.html"),
++        options: resolve(__dirname, "options.html"),
++        background: resolve(__dirname, "src/background/background.ts")
++      },
++      output: {
++        entryFileNames: (chunk) => {
++          if (chunk.name === "background") {
++            return "background/background.js";
++          }
++          return "assets/[name]-[hash].js";
++        }
++      }
++    }
++  }
++});

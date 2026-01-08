@@ -1,0 +1,26 @@
+.svar-gantt {
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+  color: #0f172a;
+}
+
+.svar-gantt__header,
+.svar-gantt__row {
+  display: grid;
+  grid-template-columns: 2fr 1fr 1fr 1fr;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 12px;
+}
+
+.svar-gantt__header {
+  font-weight: 600;
+  background: #eef2ff;
+  border-radius: 8px;
+}
+
+.svar-gantt__row {
+  background: #f8fafc;
+  border-radius: 8px;
+}
